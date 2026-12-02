@@ -27,6 +27,14 @@ jobs:
             https://github.com/OnePlusOSS/android_kernel_oneplus_mt6989.git kernel
           grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' kernel/Makefile
 
+      - name: Clone vendor modules + link (oplus symlinks)
+        run: |
+          git clone --depth=1 -b oneplus/mt6989_v_15.0.2_ace5_race \
+            https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6989.git modules-dt
+          ln -sfn modules-dt/vendor vendor
+          ls vendor/oplus/kernel/oplus_performance/oplus_resctrl/Kconfig
+          readlink -f kernel/drivers/soc/oplus/oplus_resctrl
+
       - name: Clone SUSFS 6.1
         run: |
           git clone --depth=1 -b gki-android14-6.1 https://github.com/Ante0/susfs4ksu.git susfs4ksu
@@ -152,12 +160,4 @@ jobs:
           cd kernel
           make -j$(nproc) O=$PWD/../out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 Image.gz
 
-      - name: Verify version string
-        run: |
-          python3 -c "
-          import gzip,re
-          d=open('out/arch/arm64/boot/Image.gz','rb').read()
-          raw=gzip.decompress(d) if d[:2]==b'\x1f\x8b' else d
-          m=re.search(rb'Linux version ([^\x00]{0,120})',raw)
-          print('VERSION:', m.group(1).decode() if m else 'NOT FOUND')
-          print('KernelSU:', raw.count(b'KernelSU'), 'susfs:', raw.count(b'susfs
+    
