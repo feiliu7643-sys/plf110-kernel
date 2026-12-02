@@ -2,11 +2,6 @@ name: Build PLF110 kernel (6.1.115 + KSU + SUSFS)
 
 on:
   workflow_dispatch:
-    inputs:
-      localversion:
-        description: "版本后缀"
-        required: false
-        default: "-android14-11-o-g443dd5283b27"
 
 jobs:
   build:
@@ -22,7 +17,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq build-essential bc bison flex libssl-dev libelf-dev \
-            zip unzip rsync python3 git curl cpio kmod device-tree-compiler liblz4-tool
+            zip unzip rsync python3 git curl cpio kmod device-tree-compiler liblz4-tool patch
 
       - uses: actions/checkout@v4
 
@@ -32,25 +27,75 @@ jobs:
             https://github.com/OnePlusOSS/android_kernel_oneplus_mt6989.git kernel
           grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' kernel/Makefile
 
-      - name: Clone vendor modules + ABI list
-        run: |
-          git clone --depth=1 -b oneplus/mt6989_v_15.0.2_ace5_race \
-            https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6989.git modules-dt
-
       - name: Clone SUSFS 6.1
         run: |
           git clone --depth=1 -b gki-android14-6.1 https://github.com/Ante0/susfs4ksu.git susfs4ksu
-          ls -l susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch
+          ls -l susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch \
+                susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch \
+                susfs4ksu/kernel_patches/fs/susfs.c
 
       - name: KernelSU setup
         run: |
           cd kernel
           curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s main
+          ls KernelSU | head
 
-      - name: Apply SUSFS patch
+      - name: Patch KernelSU with SUSFS support
+        run: |
+          cd kernel/KernelSU
+          patch -p1 --forward -f < ../../susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch
+          echo "KSU side patched"
+
+      - name: Copy SUSFS sources into kernel
+        run: |
+          cp susfs4ksu/kernel_patches/fs/susfs.c kernel/fs/susfs.c
+          cp susfs4ksu/kernel_patches/include/linux/susfs.h kernel/include/linux/susfs.h
+          cp susfs4ksu/kernel_patches/include/linux/susfs_def.h kernel/include/linux/susfs_def.h
+          ls -l kernel/fs/susfs.c kernel/include/linux/susfs.h kernel/include/linux/susfs_def.h
+
+      - name: Apply SUSFS kernel patch
         run: |
           cd kernel
-          patch -p1 --forward < ../susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch
+          patch -p1 --forward -f < ../susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch || true
+          echo "--- rejects ---"
+          find . -name '*.rej' || true
+
+      - name: Fix the 2 hunks MTK source differs on
+        run: |
+          python3 - <<'PY'
+          import os
+          p = "kernel/fs/namespace.c"
+          s = open(p).read()
+          if "linux/susfs_def.h" not in s:
+              s = s.replace("#include <linux/mnt_idmapping.h>\n",
+                            "#include <linux/mnt_idmapping.h>\n"
+                            "#ifdef CONFIG_KSU_SUSFS\n"
+                            "#include <linux/susfs_def.h>\n"
+                            "#endif\n", 1)
+          if "define CL_COPY_MNT_NS" not in s:
+              a = '#include "internal.h"\n'
+              blk = ('\n#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n'
+                     'extern bool susfs_is_current_ksu_domain(void);\n'
+                     'extern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;\n'
+                     '\n#define CL_COPY_MNT_NS BIT(25) /* used by copy_mnt_ns() */\n'
+                     '#endif\n')
+              s = s.replace(a, a + blk, 1)
+          open(p, "w").write(s)
+
+          p = "kernel/fs/proc/base.c"
+          s = open(p).read()
+          if "linux/susfs_def.h" not in s:
+              s = s.replace("#include <trace/events/oom.h>\n",
+                            "#if defined(CONFIG_KSU_SUSFS_SUS_MAP) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)\n"
+                            "#include <linux/susfs_def.h>\n"
+                            "#endif\n"
+                            "#include <trace/events/oom.h>\n", 1)
+          open(p, "w").write(s)
+          print("fixups done")
+          PY
+          rm -f kernel/fs/namespace.c.rej kernel/fs/proc/base.c.rej
+          echo "remaining rejects:"; find kernel -name '*.rej' | wc -l
+          grep -n "susfs" kernel/fs/Makefile
 
       - name: Configure
         run: |
@@ -79,11 +124,13 @@ jobs:
             echo 'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y'
             echo '# CONFIG_KSU_SUSFS_ENABLE_LOG is not set'
           } >> .config
-          scripts/config --file .config --set-str LOCALVERSION "${{ github.event.inputs.localversion }}"
+          scripts/config --file .config --set-str LOCALVERSION "-android14-11-o-g443dd5283b27"
           scripts/config --file .config -d LOCALVERSION_AUTO
           scripts/config --file .config -d DEBUG_INFO
           make ARCH=arm64 olddefconfig
+          echo "--- 关键配置确认 ---"
           grep -E 'LOCALVERSION|^CONFIG_KSU=' .config
+          grep -c '^CONFIG_KSU_SUSFS' .config
 
       - name: Build kernel
         env:
