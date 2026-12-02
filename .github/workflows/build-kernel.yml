@@ -1,0 +1,116 @@
+name: Build PLF110 kernel (6.1.115 + KSU + SUSFS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      localversion:
+        description: "版本后缀"
+        required: false
+        default: "-android14-11-o-g443dd5283b27"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 340
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h / | tail -1
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential bc bison flex libssl-dev libelf-dev \
+            zip unzip rsync python3 git curl cpio kmod device-tree-compiler liblz4-tool
+
+      - uses: actions/checkout@v4
+
+      - name: Clone OnePlus OSS kernel 6.1.115
+        run: |
+          git clone --depth=1 -b oneplus/mt6989_v_15.0.2_ace5_race \
+            https://github.com/OnePlusOSS/android_kernel_oneplus_mt6989.git kernel
+          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' kernel/Makefile
+
+      - name: Clone vendor modules + ABI list
+        run: |
+          git clone --depth=1 -b oneplus/mt6989_v_15.0.2_ace5_race \
+            https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_mt6989.git modules-dt
+
+      - name: Clone SUSFS 6.1
+        run: |
+          git clone --depth=1 -b gki-android14-6.1 https://github.com/Ante0/susfs4ksu.git susfs4ksu
+          ls -l susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch
+
+      - name: KernelSU setup
+        run: |
+          cd kernel
+          curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s main
+
+      - name: Apply SUSFS patch
+        run: |
+          cd kernel
+          patch -p1 --forward < ../susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch
+
+      - name: Configure
+        run: |
+          cd kernel
+          if [ -f ../plf110_current_config.gz ]; then
+            zcat ../plf110_current_config.gz > .config
+          else
+            make ARCH=arm64 gki_defconfig
+          fi
+          {
+            echo 'CONFIG_KSU=y'
+            echo 'CONFIG_KSU_MANUAL_HOOK=y'
+            echo '# CONFIG_KSU_DEBUG is not set'
+            echo 'CONFIG_KSU_SUSFS=y'
+            echo 'CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT=y'
+            echo 'CONFIG_KSU_SUSFS_SUS_PATH=y'
+            echo 'CONFIG_KSU_SUSFS_SUS_MOUNT=y'
+            echo 'CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT=y'
+            echo 'CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT=y'
+            echo 'CONFIG_KSU_SUSFS_SUS_KSTAT=y'
+            echo 'CONFIG_KSU_SUSFS_TRY_UMOUNT=y'
+            echo 'CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT=y'
+            echo 'CONFIG_KSU_SUSFS_SPOOF_UNAME=y'
+            echo 'CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y'
+            echo 'CONFIG_KSU_SUSFS_OPEN_REDIRECT=y'
+            echo 'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y'
+            echo '# CONFIG_KSU_SUSFS_ENABLE_LOG is not set'
+          } >> .config
+          scripts/config --file .config --set-str LOCALVERSION "${{ github.event.inputs.localversion }}"
+          scripts/config --file .config -d LOCALVERSION_AUTO
+          scripts/config --file .config -d DEBUG_INFO
+          make ARCH=arm64 olddefconfig
+          grep -E 'LOCALVERSION|^CONFIG_KSU=' .config
+
+      - name: Build kernel
+        env:
+          KBUILD_BUILD_USER: build-user
+          KBUILD_BUILD_HOST: build-host
+          KBUILD_BUILD_TIMESTAMP: "Tue Aug  5 05:12:45 UTC 2025"
+        run: |
+          mkdir -p clang && cd clang
+          wget -q "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r487747c.tar.gz"
+          tar xzf clang-r487747c.tar.gz
+          cd ..
+          export PATH=$PWD/clang/bin:$PATH
+          cd kernel
+          make -j$(nproc) O=$PWD/../out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 Image.gz
+
+      - name: Verify version string
+        run: |
+          python3 -c "
+          import gzip,re
+          d=open('out/arch/arm64/boot/Image.gz','rb').read()
+          raw=gzip.decompress(d) if d[:2]==b'\x1f\x8b' else d
+          m=re.search(rb'Linux version ([^\x00]{0,120})',raw)
+          print('VERSION:', m.group(1).decode() if m else 'NOT FOUND')
+          print('KernelSU:', raw.count(b'KernelSU'), 'susfs:', raw.count(b'susfs'))
+          "
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plf110-6.1.115-ksu-susfs
+          path: out/arch/arm64/boot/Image.gz
