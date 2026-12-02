@@ -153,7 +153,7 @@ jobs:
           KBUILD_BUILD_TIMESTAMP: "Tue Aug  5 05:12:45 UTC 2025"
         run: |
           mkdir -p clang && cd clang
-          wget -q "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r487747c.tar.gz"
+          wget -q "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-14.0.0_r1/clang-r487747c.tar.gz"
           tar xzf clang-r487747c.tar.gz
           cd ..
           export PATH=$PWD/clang/bin:$PATH
