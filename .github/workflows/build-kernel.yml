@@ -128,9 +128,15 @@ jobs:
           scripts/config --file .config -d LOCALVERSION_AUTO
           scripts/config --file .config -d DEBUG_INFO
           make ARCH=arm64 olddefconfig
-          echo "--- 关键配置确认 ---"
-          grep -E 'LOCALVERSION|^CONFIG_KSU=' .config
-          grep -c '^CONFIG_KSU_SUSFS' .config
+          echo "=== LOCALVERSION ==="
+          grep 'CONFIG_LOCALVERSION=' .config || true
+          echo "=== KSU 开关 ==="
+          grep -E '^CONFIG_KSU' .config || true
+          echo "=== SUSFS 条款数 ==="
+          grep -c '^CONFIG_KSU_SUSFS' .config || true
+          echo "=== KSU Kconfig 里的 SUSFS 定义数 ==="
+          grep -c 'SUSFS' KernelSU/kernel/Kconfig || true
+          echo "=== 诊断结束 ==="
 
       - name: Build kernel
         env:
@@ -154,10 +160,4 @@ jobs:
           raw=gzip.decompress(d) if d[:2]==b'\x1f\x8b' else d
           m=re.search(rb'Linux version ([^\x00]{0,120})',raw)
           print('VERSION:', m.group(1).decode() if m else 'NOT FOUND')
-          print('KernelSU:', raw.count(b'KernelSU'), 'susfs:', raw.count(b'susfs'))
-          "
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: plf110-6.1.115-ksu-susfs
-          path: out/arch/arm64/boot/Image.gz
+          print('KernelSU:', raw.count(b'KernelSU'), 'susfs:', raw.count(b'susfs
